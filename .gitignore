@@ -1,0 +1,7 @@
+.dart_tool/
+.flutter-plugins-dependencies
+build/
+regen/
+android/local.properties
+android/app/sscall-release.jks
+*.iml
