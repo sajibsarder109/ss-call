@@ -60,6 +60,36 @@ void main() {
       expect(parseInvite('https://fairmeeting.net/', defaultHost: host),
           isNull);
       expect(parseInvite('javascript:alert(1)', defaultHost: host), isNull);
+      // Corrupted/truncated links with stray '%' must return null, not throw.
+      expect(parseInvite('https://fairmeeting.net/%zz', defaultHost: host),
+          isNull);
+      expect(
+          parseInvite('https://fairmeeting.net/ss-call-abc%', defaultHost: host),
+          isNull);
+    });
+
+    test('rejects links on unknown hosts (camera/mic grant safety)', () {
+      // The call screen grants camera/mic to the invite host, so only
+      // the known call servers may ever be accepted from a link.
+      expect(
+          parseInvite('https://evil.example.com/$room', defaultHost: host),
+          isNull);
+      expect(
+          parseInvite('https://fairmeeting.net.evil.com/$room',
+              defaultHost: host),
+          isNull);
+      expect(parseInvite('http://fairmeeting.net/$room', defaultHost: host),
+          isNull);
+    });
+
+    test('marks whether the host came from a link or a bare code', () {
+      expect(
+          parseInvite('https://meet.jit.si/$room', defaultHost: host)
+              ?.hostFromLink,
+          isTrue);
+      expect(parseInvite(displayCodeForHex(hex), defaultHost: host)
+          ?.hostFromLink, isFalse);
+      expect(parseInvite(room, defaultHost: host)?.hostFromLink, isFalse);
     });
   });
 
@@ -115,6 +145,11 @@ void main() {
       expect(decodeRecents('not json'), isEmpty);
       expect(decodeRecents(null), isEmpty);
       expect(decodeRecents('[{"host":1}]'), isEmpty);
+      // A stored recent on an unknown host is dropped, never opened.
+      expect(
+          decodeRecents(
+              '[{"host":"evil.example.com","room":"ss-call-aaaabbbb"}]'),
+          isEmpty);
     });
   });
 
@@ -138,6 +173,81 @@ void main() {
     test('update APK dest stays inside the given files dir', () {
       expect(updateApkDestPath('/data/files', 'SSCall-v1.0.1-arm64-v8a.apk'),
           '/data/files/SSCall-v1.0.1-arm64-v8a.apk');
+    });
+  });
+
+  group('update popup snooze (পরে 3 days, cross 7 days)', () {
+    final now = DateTime(2026, 12, 31, 22, 0);
+
+    bool show({
+      bool manual = false,
+      DateTime? at,
+      DateTime? until,
+      String? snoozed = '1.0.2',
+      String latest = '1.0.2',
+    }) =>
+        shouldShowUpdatePopup(
+          manual: manual,
+          now: at ?? now,
+          snoozeUntil: until,
+          snoozedVersion: snoozed,
+          latestVersion: latest,
+        );
+
+    test('পরে snoozes 3 days, cross snoozes 7 days, update does not', () {
+      expect(updateSnoozeDuration(UpdatePopupChoice.later),
+          const Duration(days: 3));
+      expect(updateSnoozeDuration(UpdatePopupChoice.close),
+          const Duration(days: 7));
+      expect(updateSnoozeDuration(UpdatePopupChoice.update), isNull);
+      expect(updateSnoozeUntil(now, UpdatePopupChoice.later),
+          now.add(const Duration(days: 3)));
+      expect(updateSnoozeUntil(now, UpdatePopupChoice.close),
+          now.add(const Duration(days: 7)));
+      expect(updateSnoozeUntil(now, UpdatePopupChoice.update), isNull);
+    });
+
+    test('no snooze stored shows the automatic popup', () {
+      expect(show(until: null, snoozed: null), isTrue);
+    });
+
+    test('still snoozed before expiry, shows again at/after expiry', () {
+      final until = updateSnoozeUntil(now, UpdatePopupChoice.later)!;
+      expect(show(at: now.add(const Duration(days: 2, hours: 23)), until: until),
+          isFalse);
+      expect(show(at: until, until: until), isTrue);
+      expect(
+          show(at: now.add(const Duration(days: 4)), until: until), isTrue);
+      final crossUntil = updateSnoozeUntil(now, UpdatePopupChoice.close)!;
+      expect(show(at: now.add(const Duration(days: 6)), until: crossUntil),
+          isFalse);
+      expect(show(at: now.add(const Duration(days: 7)), until: crossUntil),
+          isTrue);
+    });
+
+    test('a different, newer version overrides the snooze', () {
+      final until = updateSnoozeUntil(now, UpdatePopupChoice.close)!;
+      expect(
+          show(
+              at: now.add(const Duration(days: 1)),
+              until: until,
+              snoozed: '1.0.2',
+              latest: '1.0.3'),
+          isTrue);
+      // Same version stays snoozed.
+      expect(
+          show(
+              at: now.add(const Duration(days: 1)),
+              until: until,
+              snoozed: '1.0.2',
+              latest: '1.0.2'),
+          isFalse);
+    });
+
+    test('manual check always shows, ignoring any snooze', () {
+      final until = updateSnoozeUntil(now, UpdatePopupChoice.close)!;
+      expect(show(manual: true, until: until), isTrue);
+      expect(show(manual: true, until: null, snoozed: null), isTrue);
     });
   });
 
