@@ -171,9 +171,19 @@ class _HomeShellState extends State<HomeShell> {
     final host = _server.host;
     final link = inviteLink(host, room);
     final code = displayCodeForHex(hex);
+    // Record the room as soon as it is created, so closing this dialog
+    // never loses it — it stays reachable from Recent calls.
+    await _recordRecent(RecentCall(
+      host: host,
+      room: room,
+      audioOnly: audioOnly,
+      direction: 'created',
+      atMillis: DateTime.now().millisecondsSinceEpoch,
+    ));
     if (!mounted) return;
     await showDialog<void>(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => AlertDialog(
         title: Text(audioOnly ? 'অডিও কল তৈরি' : 'ভিডিও কল তৈরি'),
         content: SingleChildScrollView(
@@ -196,6 +206,10 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ),
         actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('বাতিল'),
+          ),
           TextButton(
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: link));
@@ -224,11 +238,35 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  void _joinCall(bool audioOnly) {
+  Future<void> _joinCall(bool audioOnly) async {
     final parsed = parseInvite(_joinCtrl.text, defaultHost: _server.host);
     if (parsed == null) {
-      _snack('কোড বা লিংক ঠিক নয়। পুরো লিংক বা পুরো কোডটা বসান।');
+      _snack(
+          'কোড বা লিংক ঠিক নয়। SS Call-এর পুরো লিংক বা পুরো কোডটা বসান।');
       return;
+    }
+    if (!parsed.hostFromLink) {
+      // A bare code carries no server. Joining uses the server selected
+      // here; if the creator used a different one, this would silently
+      // land in an empty room — name the server and confirm first.
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('কোন সার্ভারে যোগ দেবেন?'),
+          content: Text(
+              'শুধু কোড দিলে কলটা আপনার বেছে নেওয়া সার্ভারে খুলবে: ${_server.label}।\n\n'
+              'যিনি কল তৈরি করেছেন তিনি অন্য সার্ভার ব্যবহার করে থাকলে আপনারা আলাদা রুমে পড়বেন — সেক্ষেত্রে কোডের বদলে পুরো লিংকটা বসান।'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('বাতিল')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('এই সার্ভারেই যোগ দিন')),
+          ],
+        ),
+      );
+      if (go != true || !mounted) return;
     }
     _startCall(
         host: parsed.host,
@@ -238,6 +276,12 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   // ---------- update ----------
+  // Sajib's popup rule: পরে = automatic popup again after 3 days,
+  // cross (✕) = again after 7 days, persisted across restarts for the
+  // snoozed version only. Manual check always shows immediately.
+  static const _kSnoozeUntilKey = 'updateSnoozeUntilMillis';
+  static const _kSnoozedVersionKey = 'updateSnoozedVersion';
+
   Future<void> _checkUpdate({required bool manual}) async {
     try {
       final info = await fetchLatestRelease();
@@ -245,6 +289,20 @@ class _HomeShellState extends State<HomeShell> {
       if (!isNewerVersion(info.version, kAppVersion)) {
         if (manual) _snack('আপনি সর্বশেষ সংস্করণেই আছেন (v$kAppVersion)');
         return;
+      }
+      if (!manual) {
+        final prefs = await SharedPreferences.getInstance();
+        final untilMillis = prefs.getInt(_kSnoozeUntilKey);
+        final show = shouldShowUpdatePopup(
+          manual: false,
+          now: DateTime.now(),
+          snoozeUntil: untilMillis == null
+              ? null
+              : DateTime.fromMillisecondsSinceEpoch(untilMillis),
+          snoozedVersion: prefs.getString(_kSnoozedVersionKey),
+          latestVersion: info.version,
+        );
+        if (!show || !mounted) return;
       }
       final abis = await _native
               .invokeListMethod<String>('supportedAbis')
@@ -254,29 +312,66 @@ class _HomeShellState extends State<HomeShell> {
           version: info.version, supportedAbis: abis);
       if (!mounted) return;
       if (asset == null) {
-        if (manual) _snack('এই ফোনের জন্য আপডেট ফাইল পাওয়া যায়নি');
+        if (manual) {
+          _snack(
+              'নতুন সংস্করণ v${info.version} আছে, কিন্তু এই ফোনের জন্য আপডেট ফাইল পাওয়া যায়নি');
+        }
         return;
       }
-      final go = await showDialog<bool>(
+      // Explicit choice required: tapping outside or pressing back
+      // does not dismiss, so it can never silently count as পরে/cross.
+      final choice = await showDialog<UpdatePopupChoice>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('নতুন সংস্করণ v${info.version}'),
-          content: Text(info.notes.isEmpty
-              ? 'SS Call-এর নতুন সংস্করণ এসেছে। এখন আপডেট করবেন?'
-              : info.notes),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('পরে')),
-            FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('আপডেট করুন')),
-          ],
+        barrierDismissible: false,
+        builder: (ctx) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            title: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: Text('নতুন সংস্করণ v${info.version}')),
+                IconButton(
+                  tooltip: 'বন্ধ করুন',
+                  icon: const Icon(Icons.close),
+                  onPressed: () =>
+                      Navigator.pop(ctx, UpdatePopupChoice.close),
+                ),
+              ],
+            ),
+            content: Text(info.notes.isEmpty
+                ? 'SS Call-এর নতুন সংস্করণ এসেছে। এখন আপডেট করবেন?'
+                : info.notes),
+            actions: [
+              TextButton(
+                  onPressed: () =>
+                      Navigator.pop(ctx, UpdatePopupChoice.later),
+                  child: const Text('পরে')),
+              FilledButton(
+                  onPressed: () =>
+                      Navigator.pop(ctx, UpdatePopupChoice.update),
+                  child: const Text('আপডেট করুন')),
+            ],
+          ),
         ),
       );
-      if (go == true && mounted) await _downloadAndInstall(asset);
-    } catch (_) {
-      if (manual) _snack('আপডেট যাচাই করা যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।');
+      if (choice == null || !mounted) return;
+      final prefs = await SharedPreferences.getInstance();
+      final snoozeUntil = updateSnoozeUntil(DateTime.now(), choice);
+      if (snoozeUntil != null) {
+        await prefs.setInt(
+            _kSnoozeUntilKey, snoozeUntil.millisecondsSinceEpoch);
+        await prefs.setString(_kSnoozedVersionKey, info.version);
+        return;
+      }
+      // Updating: clear any snooze so a failed download/install does
+      // not hide the popup on the next launch.
+      await prefs.remove(_kSnoozeUntilKey);
+      await prefs.remove(_kSnoozedVersionKey);
+      if (mounted) await _downloadAndInstall(asset);
+    } catch (e) {
+      // Exact error on manual check — never claim "latest version"
+      // when the check itself failed. Automatic check stays silent.
+      if (manual) _snack('আপডেট যাচাই করা যায়নি: $e');
     }
   }
 

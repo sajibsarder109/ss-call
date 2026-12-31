@@ -91,7 +91,13 @@ String inviteLink(String host, String room) => 'https://$host/$room';
 class ParsedInvite {
   final String host;
   final String room;
-  const ParsedInvite(this.host, this.room);
+
+  /// True when the host came from a pasted link. False for a bare code,
+  /// where the host is only the joiner's currently selected server — if
+  /// the creator used a different server, a code-only join would land
+  /// in a different room, so the UI confirms the server first.
+  final bool hostFromLink;
+  const ParsedInvite(this.host, this.room, {this.hostFromLink = false});
   String get link => inviteLink(host, room);
 }
 
@@ -99,9 +105,12 @@ final RegExp _roomPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$');
 final RegExp _hex32 = RegExp(r'^[a-f0-9]{32}$');
 final RegExp _urlPattern = RegExp(r'https?://[^\s]+', caseSensitive: false);
 
-/// Parse whatever the user pasted: a full invite link (any https Jitsi
-/// host), an SS Call code with or without dashes/spaces, or a raw room
-/// name from one of our links. Returns null for invalid input.
+/// Parse whatever the user pasted: a full invite link, an SS Call code
+/// with or without dashes/spaces, or a raw room name from one of our
+/// links. A link is accepted ONLY on one of the known call servers
+/// ([kCallServers]) over https: the call screen grants camera/mic to
+/// the invite's host, so an arbitrary pasted site must never become
+/// that host. Returns null for invalid input.
 ParsedInvite? parseInvite(String input, {required String defaultHost}) {
   final text = input.trim();
   if (text.isEmpty) return null;
@@ -110,13 +119,17 @@ ParsedInvite? parseInvite(String input, {required String defaultHost}) {
   if (urlMatch != null) {
     final uri = Uri.tryParse(urlMatch.group(0)!);
     if (uri == null || uri.host.isEmpty) return null;
-    if (uri.scheme != 'https' && uri.scheme != 'http') return null;
+    if (uri.scheme != 'https') return null;
+    final host = uri.host.toLowerCase();
+    if (serverByHost(host) == null) return null;
     final segments =
         uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
     if (segments.isEmpty) return null;
-    final room = Uri.decodeComponent(segments.last).trim();
+    // pathSegments are already percent-decoded; decoding again throws
+    // on a corrupted link containing '%' instead of returning null.
+    final room = segments.last.trim();
     if (!_roomPattern.hasMatch(room)) return null;
-    return ParsedInvite(uri.host.toLowerCase(), room);
+    return ParsedInvite(host, room, hostFromLink: true);
   }
 
   // Code form: strip grouping characters and an optional prefix.
@@ -202,7 +215,11 @@ class RecentCall {
     final host = raw['host'];
     final room = raw['room'];
     if (host is! String || room is! String) return null;
-    if (host.isEmpty || !_roomPattern.hasMatch(room)) return null;
+    // Only known call servers: a stored recent must never point the
+    // call screen (and its camera/mic grant) at an arbitrary host.
+    if (serverByHost(host) == null || !_roomPattern.hasMatch(room)) {
+      return null;
+    }
     return RecentCall(
       host: host,
       room: room,

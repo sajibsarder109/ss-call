@@ -8,7 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 /// Keep in sync with pubspec.yaml version (without +build).
-const String kAppVersion = '1.0.0';
+const String kAppVersion = '1.0.1';
 
 const String kUpdateRepo = 'sajibsarder109/ss-call';
 
@@ -44,6 +44,48 @@ int compareVersions(String a, String b) {
 
 bool isNewerVersion(String latest, String current) =>
     compareVersions(latest, current) > 0;
+
+/// How the user answered the update popup. Sajib's rule (2026-12-31):
+/// "পরে" (later) snoozes the automatic popup for 3 days, the cross (✕)
+/// snoozes it for 7 days, and a manual check always shows immediately.
+enum UpdatePopupChoice { update, later, close }
+
+const Duration kUpdateLaterSnooze = Duration(days: 3);
+const Duration kUpdateCloseSnooze = Duration(days: 7);
+
+/// Snooze length for a popup [choice]; null when the user chose to
+/// update (nothing to snooze).
+Duration? updateSnoozeDuration(UpdatePopupChoice choice) => switch (choice) {
+      UpdatePopupChoice.later => kUpdateLaterSnooze,
+      UpdatePopupChoice.close => kUpdateCloseSnooze,
+      UpdatePopupChoice.update => null,
+    };
+
+/// When the automatic popup may show again after [choice] at [now];
+/// null when the user chose to update.
+DateTime? updateSnoozeUntil(DateTime now, UpdatePopupChoice choice) {
+  final duration = updateSnoozeDuration(choice);
+  return duration == null ? null : now.add(duration);
+}
+
+/// Whether the update popup for [latestVersion] should show now.
+///
+/// A manual check always shows. The automatic popup stays hidden while
+/// a snooze for that same version is still running, shows again once
+/// the snooze expires, and a different, newer version than the one
+/// snoozed overrides the snooze immediately.
+bool shouldShowUpdatePopup({
+  required bool manual,
+  required DateTime now,
+  required DateTime? snoozeUntil,
+  required String? snoozedVersion,
+  required String latestVersion,
+}) {
+  if (manual) return true;
+  if (snoozeUntil == null || snoozedVersion == null) return true;
+  if (isNewerVersion(latestVersion, snoozedVersion)) return true;
+  return !now.isBefore(snoozeUntil);
+}
 
 class UpdateAsset {
   final String name;
