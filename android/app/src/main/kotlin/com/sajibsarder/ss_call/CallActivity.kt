@@ -15,6 +15,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -45,6 +46,11 @@ class CallActivity : Activity() {
             "accounts.google.com", "github.com", "www.facebook.com",
             "facebook.com", "login.microsoftonline.com"
         )
+        // The only hosts that may ever receive camera/mic. Mirrors
+        // kCallServers in lib/call_logic.dart — keep both in sync.
+        private val CALL_HOSTS = setOf(
+            "fairmeeting.net", "meet.greenhost.net", "meet.jit.si"
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,7 +59,7 @@ class CallActivity : Activity() {
         callHost = (intent.getStringExtra("host") ?: "").lowercase()
         inviteText = intent.getStringExtra("inviteText") ?: ""
         audioOnly = intent.getBooleanExtra("audioOnly", false)
-        if (callUrl.isEmpty() || callHost.isEmpty()) {
+        if (callUrl.isEmpty() || callHost !in CALL_HOSTS) {
             Toast.makeText(this, "কলের লিংক ঠিক নয়", Toast.LENGTH_LONG).show()
             finish()
             return
@@ -118,7 +124,7 @@ class CallActivity : Activity() {
             loadsImagesAutomatically = true
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = userAgentString + " SSCall/1.0.0"
+            userAgentString = userAgentString + " SSCall/1.0.1"
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
@@ -127,14 +133,18 @@ class CallActivity : Activity() {
                 } catch (_: Exception) {
                     null
                 }
-                // Grant camera/mic ONLY to the chosen call server.
-                if (originHost == null || originHost != callHost) {
+                // Grant camera/mic ONLY to the chosen call server,
+                // and never the camera on an audio-only call.
+                if (originHost == null || originHost != callHost ||
+                    callHost !in CALL_HOSTS
+                ) {
                     request.deny()
                     return
                 }
                 val wanted = request.resources.filter {
                     it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
-                        it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                        (!audioOnly &&
+                            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE)
                 }.toTypedArray()
                 if (wanted.isEmpty()) request.deny() else request.grant(wanted)
             }
@@ -158,6 +168,30 @@ class CallActivity : Activity() {
                     Toast.LENGTH_SHORT
                 ).show()
                 return true
+            }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError
+            ) {
+                // Never leave a silent blank page when the call server
+                // cannot be reached: name the failure and offer retry.
+                if (!request.isForMainFrame) return
+                if (isFinishing || isDestroyed) return
+                AlertDialog.Builder(this@CallActivity)
+                    .setTitle("কল সার্ভারে পৌঁছানো যায়নি")
+                    .setMessage(
+                        "ইন্টারনেট বা সার্ভারের সমস্যায় কল খোলেনি " +
+                            "(${error.description})। আবার চেষ্টা করুন, " +
+                            "না হলে Settings থেকে অন্য সার্ভার বেছে নিন।"
+                    )
+                    .setNegativeButton("কল ছাড়ুন") { _, _ -> finish() }
+                    .setPositiveButton("আবার চেষ্টা করুন") { _, _ ->
+                        webView.loadUrl(callUrl)
+                    }
+                    .setCancelable(false)
+                    .show()
             }
         }
     }
