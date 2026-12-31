@@ -1,7 +1,7 @@
 name: ss_call
 description: "SS Call - free private video/audio call app. Link/code diye porichitoder sathe coin chara call, Bengali-first, original branding."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.5.0
